@@ -12,25 +12,27 @@ from dotenv import load_dotenv
 import logging
 import math
 
-# Загрузка переменных окружения
 load_dotenv()
 
-# Настройка логов и логгирования
 logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", 
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO
 )
 logger = logging.getLogger(__name__)
 
-# Конфиг(вставляете свои токены)
-TELEGRAM_TOKEN = ("YOUR_TELEGRAM_TOKEN") # Telegram токен
-OPENWEATHER_API_KEY = ("YOUR_OPENWEATHER_API_KEY") # API для погоды
-AIRVISUAL_API_KEY = ("YOUR_AIRVISUAL_API_KEY")  # API для качества воздуха
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
+OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
+AIRVISUAL_API_KEY = os.getenv("AIRVISUAL_API_KEY")
 
-# Настройки пагинации(сколько городов отображается на 1 странице)
+if not TELEGRAM_TOKEN:
+    raise RuntimeError("TELEGRAM_TOKEN не найден в .env")
+if not OPENWEATHER_API_KEY:
+    raise RuntimeError("OPENWEATHER_API_KEY не найден в .env")
+if not AIRVISUAL_API_KEY:
+    raise RuntimeError("AIRVISUAL_API_KEY не найден в .env")
+
 CITIES_PER_PAGE = 6
 
-# Список городов России с координатами(не трогать)
 CITIES = {
     "Москва": {"lat": 55.7558, "lon": 37.6173},
     "Санкт-Петербург": {"lat": 59.9343, "lon": 30.3351},
@@ -157,7 +159,7 @@ CITIES = {
     "Назрановский район": {"lat": 43.2000, "lon": 44.7667},
     "Пушкино": {"lat": 56.0106, "lon": 37.8473}
 }
-#Уровни качества воздуха
+
 AQI_LEVELS = {
     1: {"label": "Отлично", "emoji": "😊", "description": "Качество воздуха считается удовлетворительным"},
     2: {"label": "Хорошо", "emoji": "🙂", "description": "Качество воздуха приемлемое"},
@@ -166,9 +168,17 @@ AQI_LEVELS = {
     5: {"label": "Очень плохо", "emoji": "⚠️", "description": "Опасное воздействие на всех"},
 }
 
-# Кэш для хранения данных пользователей
 user_data = {}
-#кнопки
+
+def ensure_user(user_id):
+    if user_id not in user_data:
+        user_data[user_id] = {"city": "Москва", "page": 0, "favorites": []}
+    else:
+        user_data[user_id].setdefault("city", "Москва")
+        user_data[user_id].setdefault("page", 0)
+        user_data[user_id].setdefault("favorites", [])
+    return user_data[user_id]
+
 def main_menu_keyboard():
     keyboard = [
         [InlineKeyboardButton("🌤 Текущая погода", callback_data="current"),
@@ -181,32 +191,32 @@ def main_menu_keyboard():
     return InlineKeyboardMarkup(keyboard)
 
 def cities_keyboard(user_id, page=0):
-    """Клавиатура с пагинацией для выбора города"""
     keyboard = []
     city_list = list(CITIES.keys())
     total_pages = math.ceil(len(city_list) / CITIES_PER_PAGE)
-    
+
     start_idx = page * CITIES_PER_PAGE
     end_idx = start_idx + CITIES_PER_PAGE
     page_cities = city_list[start_idx:end_idx]
-    
+
+    favorites = ensure_user(user_id)["favorites"]
+
     for city in page_cities:
         row = [InlineKeyboardButton(city, callback_data=f"city_{city}")]
-        if city not in user_data.get(user_id, {}).get("favorites", []):
+        if city not in favorites:
             row.append(InlineKeyboardButton("⭐", callback_data=f"add_fav_{city}"))
         keyboard.append(row)
-    
+
     navigation = []
     if page > 0:
         navigation.append(InlineKeyboardButton("⬅️ Назад", callback_data=f"prev_page_{page}"))
     if page < total_pages - 1:
         navigation.append(InlineKeyboardButton("Вперед ➡️", callback_data=f"next_page_{page}"))
-    
+
     if navigation:
         keyboard.append(navigation)
-    
+
     keyboard.append([InlineKeyboardButton("🔙 В главное меню", callback_data="back")])
-    
     return InlineKeyboardMarkup(keyboard)
 
 def get_day_name(date):
@@ -221,7 +231,6 @@ def get_weather_emoji(icon_code):
     return icons.get(icon_code[:2], "🌤")
 
 async def get_weather_data(lat, lon):
-    """Получение данных о погоде через API OpenWeather"""
     try:
         url = f"https://api.openweathermap.org/data/2.5/forecast?lat={lat}&lon={lon}&appid={OPENWEATHER_API_KEY}&units=metric&lang=ru"
         response = requests.get(url, timeout=10)
@@ -232,33 +241,31 @@ async def get_weather_data(lat, lon):
         return None
 
 async def get_air_quality(lat, lon):
-    """Получение данных о качестве воздуха через AirVisual API"""
     try:
         url = f"http://api.airvisual.com/v2/nearest_city?lat={lat}&lon={lon}&key={AIRVISUAL_API_KEY}"
         response = requests.get(url, timeout=10)
         response.raise_for_status()
         data = response.json()
-        
+
         if 'data' not in data or 'current' not in data['data'] or 'pollution' not in data['data']['current']:
             logger.error("Неправильная структура ответа от AirVisual API")
             return None
-            
+
         return data
     except Exception as e:
         logger.error(f"Ошибка при запросе качества воздуха: {e}")
         return None
 
 async def send_current_weather(query, city, lat, lon):
-    """Отправка текущей погоды"""
     weather_data = await get_weather_data(lat, lon)
-    
+
     if not weather_data or 'list' not in weather_data or 'city' not in weather_data:
         await query.edit_message_text(
-            text=" Не удалось получить данные о погоде",
+            text="Не удалось получить данные о погоде",
             reply_markup=main_menu_keyboard()
         )
         return
-    
+
     current = weather_data['list'][0]
     temp = current['main']['temp']
     feels_like = current['main']['feels_like']
@@ -267,22 +274,22 @@ async def send_current_weather(query, city, lat, lon):
     wind_speed = current['wind']['speed']
     description = current['weather'][0]['description']
     icon = current['weather'][0]['icon']
-    
+
     sunrise = datetime.datetime.fromtimestamp(weather_data['city']['sunrise']).strftime('%H:%M')
     sunset = datetime.datetime.fromtimestamp(weather_data['city']['sunset']).strftime('%H:%M')
-    
+
     message = (
-        f" <b>Погода в {city}</b>\n\n"
+        f"<b>Погода в {city}</b>\n\n"
         f"{get_weather_emoji(icon)} {description.capitalize()}\n"
         f"Температура: <b>{temp:.1f}°C</b> (ощущается как {feels_like:.1f}°C)\n"
-        f" Влажность: {humidity}%\n"
-        f" Давление: {pressure} гПа\n"
-        f" Ветер: {wind_speed} м/с\n\n"
-        f" Восход: {sunrise}\n"
-        f" Закат: {sunset}\n\n"
+        f"Влажность: {humidity}%\n"
+        f"Давление: {pressure} гПа\n"
+        f"Ветер: {wind_speed} м/с\n\n"
+        f"Восход: {sunrise}\n"
+        f"Закат: {sunset}\n\n"
         f"<i>Обновлено: {datetime.datetime.now().strftime('%H:%M %d.%m.%Y')}</i>"
     )
-    
+
     await query.edit_message_text(
         text=message,
         parse_mode="HTML",
@@ -290,40 +297,39 @@ async def send_current_weather(query, city, lat, lon):
     )
 
 async def send_weather_forecast(query, city, lat, lon):
-    """Отправка прогноза на 5 дней"""
     weather_data = await get_weather_data(lat, lon)
-    
+
     if not weather_data or 'list' not in weather_data:
         await query.edit_message_text(
-            text=" Не удалось получить прогноз погоды",
+            text="Не удалось получить прогноз погоды",
             reply_markup=main_menu_keyboard()
         )
         return
-    
+
     message = f"<b>Прогноз погоды в {city} на 5 дней</b>\n\n"
-    
+
     forecasts = {}
     for forecast in weather_data['list']:
         date = datetime.datetime.fromtimestamp(forecast['dt']).strftime('%d.%m')
         if date not in forecasts:
             forecasts[date] = []
         forecasts[date].append(forecast)
-    
+
     for date, day_forecasts in forecasts.items():
         day_name = get_day_name(datetime.datetime.fromtimestamp(day_forecasts[0]['dt']))
         temp_min = min(f['main']['temp_min'] for f in day_forecasts)
         temp_max = max(f['main']['temp_max'] for f in day_forecasts)
         description = day_forecasts[0]['weather'][0]['description']
         icon = day_forecasts[0]['weather'][0]['icon']
-        
+
         message += (
             f"\n<b>{day_name}, {date}</b>\n"
             f"{get_weather_emoji(icon)} {description.capitalize()}\n"
             f"🌡 Температура: от {temp_min:.1f}°C до {temp_max:.1f}°C\n"
         )
-    
+
     message += f"\n<i>Обновлено: {datetime.datetime.now().strftime('%H:%M %d.%m.%Y')}</i>"
-    
+
     await query.edit_message_text(
         text=message,
         parse_mode="HTML",
@@ -331,27 +337,26 @@ async def send_weather_forecast(query, city, lat, lon):
     )
 
 async def send_air_quality(query, city, lat, lon):
-    """Отправка информации о качестве воздуха (только AQI)"""
     air_data = await get_air_quality(lat, lon)
-    
+
     if not air_data or 'data' not in air_data or 'current' not in air_data['data'] or 'pollution' not in air_data['data']['current']:
         await query.edit_message_text(
-            text=" Не удалось получить данные о качестве воздуха",
+            text="Не удалось получить данные о качестве воздуха",
             reply_markup=main_menu_keyboard()
         )
         return
-    
+
     pollution = air_data['data']['current']['pollution']
     aqi = pollution.get('aqius', 0)
     level = AQI_LEVELS.get(min(max(1, (aqi // 50) + 1), 5), AQI_LEVELS[5])
-    
+
     message = (
         f"🌫 <b>Качество воздуха в {city}</b>\n\n"
         f"{level['emoji']} <b>Индекс AQI: {aqi} ({level['label']})</b>\n"
         f"{level['description']}\n\n"
         f"<i>Обновлено: {datetime.datetime.now().strftime('%H:%M %d.%m.%Y')}</i>"
     )
-    
+
     await query.edit_message_text(
         text=message,
         parse_mode="HTML",
@@ -359,31 +364,25 @@ async def send_air_quality(query, city, lat, lon):
     )
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Обработка команды /start"""
     user_id = update.effective_user.id
-    user_data[user_id] = {"city": "Москва", "page": 0, "favorites": []}
-    
+    ensure_user(user_id)
     await update.message.reply_text(
-        "🌤 Добро пожаловать!\n"
-        "Выберите действие:",
+        "🌤 Добро пожаловать!\nВыберите действие:",
         reply_markup=main_menu_keyboard()
     )
 
 async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Обработка нажатий на кнопки"""
     query = update.callback_query
     await query.answer()
-    
+
     user_id = query.from_user.id
     data = query.data
-    
-    if user_id not in user_data:
-        user_data[user_id] = {"city": "Кемерово", "page": 0, "favorites": []}
-    
-    city = user_data[user_id]["city"]
+
+    u = ensure_user(user_id)
+    city = u["city"]
     lat = CITIES[city]["lat"]
     lon = CITIES[city]["lon"]
-    
+
     if data == "current":
         await send_current_weather(query, city, lat, lon)
     elif data == "forecast":
@@ -391,28 +390,28 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     elif data == "air_quality":
         await send_air_quality(query, city, lat, lon)
     elif data == "change_city":
-        user_data[user_id]["page"] = 0
+        u["page"] = 0
         await query.edit_message_text(
             text="🏙 Выберите город:",
             reply_markup=cities_keyboard(user_id)
         )
     elif data.startswith("city_"):
         selected_city = data[5:]
-        user_data[user_id]["city"] = selected_city
+        u["city"] = selected_city
         await query.edit_message_text(
             text=f"🌆 Выбран город: {selected_city}",
             reply_markup=main_menu_keyboard()
         )
     elif data.startswith("prev_page_"):
         page = int(data[10:]) - 1
-        user_data[user_id]["page"] = page
+        u["page"] = page
         await query.edit_message_text(
             text="🏙 Выберите город:",
             reply_markup=cities_keyboard(user_id, page)
         )
     elif data.startswith("next_page_"):
         page = int(data[10:]) + 1
-        user_data[user_id]["page"] = page
+        u["page"] = page
         await query.edit_message_text(
             text="🏙 Выберите город:",
             reply_markup=cities_keyboard(user_id, page)
@@ -438,10 +437,9 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await remove_from_favorites(query, city_to_remove)
 
 async def show_favorites_menu(query):
-    """Показать меню избранного"""
     user_id = query.from_user.id
-    favorites = user_data.get(user_id, {}).get("favorites", [])
-    
+    favorites = ensure_user(user_id)["favorites"]
+
     if not favorites:
         await query.edit_message_text(
             text="⭐ У вас пока нет избранных городов",
@@ -454,51 +452,41 @@ async def show_favorites_menu(query):
         keyboard = []
         for city in favorites:
             keyboard.append([InlineKeyboardButton(city, callback_data=f"city_{city}")])
-        
         keyboard.append([InlineKeyboardButton("🔙 В главное меню", callback_data="back")])
-        
+
         await query.edit_message_text(
             text="⭐ Ваши избранные города:",
             reply_markup=InlineKeyboardMarkup(keyboard)
         )
 
 async def add_to_favorites(query, city):
-    """Добавить город в избранное"""
     user_id = query.from_user.id
-    
-    if user_id not in user_data:
-        user_data[user_id] = {"favorites": []}
-    elif "favorites" not in user_data[user_id]:
-        user_data[user_id]["favorites"] = []
-    
-    if city not in user_data[user_id]["favorites"]:
-        user_data[user_id]["favorites"].append(city)
+    u = ensure_user(user_id)
+
+    if city not in u["favorites"]:
+        u["favorites"].append(city)
         await query.answer(f"Город {city} добавлен в избранное!")
     else:
         await query.answer("Этот город уже в избранном")
-    
+
     await show_favorites_menu(query)
 
 async def remove_from_favorites(query, city):
-    """Удалить город из избранного"""
     user_id = query.from_user.id
-    
-    if user_id in user_data and "favorites" in user_data[user_id]:
-        if city in user_data[user_id]["favorites"]:
-            user_data[user_id]["favorites"].remove(city)
-            await query.answer(f"Город {city} удален из избранного")
-    
+    u = ensure_user(user_id)
+
+    if city in u["favorites"]:
+        u["favorites"].remove(city)
+        await query.answer(f"Город {city} удален из избранного")
+
     await show_favorites_menu(query)
 
 def main() -> None:
-    """Запуск бота"""
     application = Application.builder().token(TELEGRAM_TOKEN).build()
-    
-    # Регистрация обработчиков
+
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CallbackQueryHandler(handle_button))
-    
-    # Запуск бота
+
     application.run_polling()
 
 if __name__ == "__main__":
